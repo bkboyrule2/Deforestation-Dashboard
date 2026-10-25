@@ -1,0 +1,28 @@
+# HPC full training config — EfficientNet-B2
+
+data:
+  root_dir: "/home/user/22071153/Downloads/ForestNetDataset"
+  img_size: 260        # native EfficientNet-B2 input size
+  use_infrared:  false
+  use_auxiliary: false
+  max_samples: null
+
+model:
+  backbone:        efficientnet_b2
+  num_classes:     7
+  pretrained:      true
+  aux_dim:         0
+  freeze_backbone: false
+
+training:
+  epochs:      30
+  batch_size:  32
+  lr:          5.0e-5
+  weight_decay: 1.0e-4
+  num_workers:  4
+
+checkpoints:
+  dir: "../checkpoints"
+
+results:
+  dir: "../results"

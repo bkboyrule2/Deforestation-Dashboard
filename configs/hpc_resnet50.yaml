@@ -1,0 +1,29 @@
+# HPC full training config — ResNet-50
+# Target: Sunway HPC (Linux, CUDA GPU)
+
+data:
+  root_dir: "/home/user/22071153/Downloads/ForestNetDataset"  # adjust to your HPC path
+  img_size: 224
+  use_infrared:  false
+  use_auxiliary: false
+  max_samples: null     # use full dataset
+
+model:
+  backbone:        resnet50
+  num_classes:     7
+  pretrained:      true
+  aux_dim:         0
+  freeze_backbone: false
+
+training:
+  epochs:      30
+  batch_size:  32
+  lr:          1.0e-4
+  weight_decay: 1.0e-4
+  num_workers:  4
+
+checkpoints:
+  dir: "../checkpoints"
+
+results:
+  dir: "../results"
