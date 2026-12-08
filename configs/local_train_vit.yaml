@@ -1,0 +1,27 @@
+# Local CPU Full Training Configuration — Siamese ViT-Base/16
+# Machine: AMD Ryzen 5 Mobile 4600H CPU (6 Cores / 12 Threads, 15GB RAM)
+# Dataset: 270 Train pairs, 31 Val pairs, 33 Test pairs
+
+data:
+  root_dir: "../Forest-Change-dataset"
+  img_size: 224
+  max_samples: null
+
+model:
+  backbone: vit_b_16
+  pretrained: true
+
+training:
+  epochs: 20
+  batch_size: 4
+  lr: 3.0e-5
+  weight_decay: 1.0e-4
+  pos_weight: 15.0
+  dice_weight: 1.0
+  num_workers: 0
+
+checkpoints:
+  dir: "checkpoints"
+
+results:
+  dir: "results"

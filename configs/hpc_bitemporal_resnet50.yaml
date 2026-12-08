@@ -1,0 +1,26 @@
+# HPC Full Training Config — Siamese ResNet-50 Change Detector
+# Target: Sunway HPC (L4 GPU)
+
+data:
+  root_dir: "./Forest-Change-dataset"
+  img_size: 224
+  max_samples: null
+
+model:
+  backbone: resnet50
+  pretrained: true
+
+training:
+  epochs: 30
+  batch_size: 16
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  pos_weight: 15.0
+  dice_weight: 1.0
+  num_workers: 2
+
+checkpoints:
+  dir: "checkpoints"
+
+results:
+  dir: "results"
