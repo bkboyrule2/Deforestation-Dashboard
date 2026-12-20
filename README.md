@@ -2,10 +2,10 @@
 title: Bi-Temporal Deforestation Dashboard
 emoji: 🌲
 colorFrom: green
-colorTo: emerald
+colorTo: blue
 sdk: docker
 app_port: 7860
-short_description: Siamese ViT-B/16 & ResNet-50 forest-change segmentation dashboard
+short_description: Bi-temporal forest change detection dashboard
 ---
 
 # Bi-Temporal Satellite Deforestation Detection
