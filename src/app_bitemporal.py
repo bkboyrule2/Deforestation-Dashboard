@@ -18,7 +18,10 @@ Usage:
 
 import os
 import io
+import gc
 import sys
+import shutil
+import tempfile
 import urllib.request
 from pathlib import Path
 from PIL import Image
@@ -84,50 +87,87 @@ PROJECT_MODELS = {
         "label": "Siamese ViT-Base/16 (Best Model)",
         "checkpoint": Path("checkpoints") / "best_siamese_vit_b_16.pt",
         "url_env": "VIT_CKPT_URL",
+        "default_url": "https://github.com/bkboyrule2/Deforestation-Dashboard/releases/latest/download/best_siamese_vit_b_16.pt",
     },
     "resnet50": {
         "label": "Siamese ResNet-50 (Best Model)",
         "checkpoint": Path("checkpoints") / "best_siamese_resnet50.pt",
         "url_env": "RESNET_CKPT_URL",
+        "default_url": "https://github.com/bkboyrule2/Deforestation-Dashboard/releases/latest/download/best_siamese_resnet50.pt",
     },
 }
 
 
-def _ensure_checkpoint(model_name: str, checkpoint_path: str) -> tuple[str | None, str | None]:
-    """Returns a local checkpoint path, optionally downloading from env URL if missing."""
-    ckpt_file = Path(checkpoint_path) if checkpoint_path else None
-    if ckpt_file and ckpt_file.exists():
-        return str(ckpt_file), None
-
-    env_key = PROJECT_MODELS.get(model_name, {}).get("url_env")
-    remote_url = os.environ.get(env_key, "").strip() if env_key else ""
-    if ckpt_file and remote_url:
+def _get_checkpoint_url(model_name: str) -> str:
+    """Resolves checkpoint URL from env var, Streamlit secrets, or GitHub Releases."""
+    cfg = PROJECT_MODELS.get(model_name, {})
+    env_key = cfg.get("url_env", "")
+    if env_key:
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
         try:
-            ckpt_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp_file = ckpt_file.with_suffix(".pt.part")
-            urllib.request.urlretrieve(remote_url, tmp_file)
-            os.replace(tmp_file, ckpt_file)
-            return str(ckpt_file), None
+            if env_key in st.secrets:
+                return str(st.secrets[env_key]).strip()
+        except Exception:
+            pass
+    return cfg.get("default_url", "")
+
+
+def _ensure_checkpoint(model_name: str, checkpoint_path: str) -> tuple[str | None, str | None]:
+    """Returns a local checkpoint path, streaming from GitHub Releases/URL if missing."""
+    ckpt_file = Path(checkpoint_path) if checkpoint_path else None
+    tmp_cache = Path(tempfile.gettempdir()) / "forest_change_checkpoints" / (ckpt_file.name if ckpt_file else "model.pt")
+
+    for candidate in (ckpt_file, tmp_cache):
+        if candidate and candidate.exists():
+            return str(candidate), None
+
+    remote_url = _get_checkpoint_url(model_name)
+    if ckpt_file and remote_url:
+        # Pick writable destination (checkpoints/ if writable, else system temp)
+        dest = ckpt_file
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            probe = dest.parent / ".write_test"
+            probe.touch()
+            probe.unlink()
+        except Exception:
+            tmp_cache.parent.mkdir(parents=True, exist_ok=True)
+            dest = tmp_cache
+
+        part_file = dest.with_suffix(".pt.part")
+        try:
+            req = urllib.request.Request(remote_url, headers={"User-Agent": "ForestChangeDashboard/1.0"})
+            with urllib.request.urlopen(req, timeout=180) as resp, open(part_file, "wb") as out_f:
+                shutil.copyfileobj(resp, out_f, length=1024 * 1024)
+            os.replace(part_file, dest)
+            return str(dest), None
         except Exception as err:
-            return None, f"Failed to download `{ckpt_file.name}` from `{env_key}`: {err}"
+            if part_file.exists():
+                part_file.unlink(missing_ok=True)
+            return None, (
+                f"Trained checkpoint `{ckpt_file.name}` not found locally and could not be downloaded "
+                f"from `{remote_url}`.\n\n**Reason:** {err}\n\n"
+                "Make sure you uploaded the weights-only `.pt` files to a **GitHub Release** on "
+                "`bkboyrule2/Deforestation-Dashboard` (or placed them in `checkpoints/`)."
+            )
 
     name_str = ckpt_file.name if ckpt_file else "checkpoint.pt"
-    return None, (
-        f"Trained checkpoint `{name_str}` not found in `checkpoints/`. "
-        f"Upload it to `checkpoints/` (or set the `{env_key}` environment variable) to run detection."
-    )
+    return None, f"Trained checkpoint `{name_str}` not found in `checkpoints/`."
 
 
 # ------------------------------------------------------------------
-# Model Cache
+# Model Cache (max_entries=1 keeps cloud RAM usage within free tier)
 # ------------------------------------------------------------------
-@st.cache_resource
+@st.cache_resource(max_entries=1, show_spinner="Loading trained model weights (first cloud launch may download weights)...")
 def load_model(model_name: str, checkpoint_path: str):
     """
     Loads one of the trained project models from its best checkpoint.
     If the checkpoint is missing or invalid, returns None along with an error message
     instead of running inference with untrained weights.
     """
+    gc.collect()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     resolved_path, err_msg = _ensure_checkpoint(model_name, checkpoint_path)
@@ -140,13 +180,15 @@ def load_model(model_name: str, checkpoint_path: str):
     try:
         model = build_bitemporal_model(model_name, pretrained=False)
         ckpt = torch.load(resolved_path, map_location=device, weights_only=False)
+        epoch_str = f" (Epoch {ckpt.get('epoch', '?')})" if isinstance(ckpt, dict) and "epoch" in ckpt else ""
+        iou_str = f" [Val IoU: {ckpt['val_iou']*100:.1f}%]" if isinstance(ckpt, dict) and "val_iou" in ckpt else ""
         state_dict = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
         model.load_state_dict(state_dict, strict=True)
+        del ckpt, state_dict
+        gc.collect()
         model.to(device)
         model.eval()
 
-        epoch_str = f" (Epoch {ckpt.get('epoch', '?')})" if isinstance(ckpt, dict) and "epoch" in ckpt else ""
-        iou_str = f" [Val IoU: {ckpt['val_iou']*100:.1f}%]" if isinstance(ckpt, dict) and "val_iou" in ckpt else ""
         return model, device, {
             "success": True,
             "message": f"Loaded `{Path(resolved_path).name}`{epoch_str}{iou_str}.",
