@@ -12,9 +12,10 @@ __pycache__/
 # Jupyter checkpoints
 .ipynb_checkpoints/
 
-# Model checkpoints (large binary weights hosted in GitHub Releases)
+# Model checkpoints (large binary weights hosted in GitHub Releases / HF Spaces)
 checkpoints/*.pt
 checkpoints/*.pth
+deploy_checkpoints/
 
 # Data & generated user exports
 data/raw/

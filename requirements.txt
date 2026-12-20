@@ -1,33 +1,17 @@
 # Core deep learning
 torch
 torchvision
-torchaudio
 
-# Data handling
+# Data & Excel export
 numpy
 pandas
 openpyxl
-scikit-learn
 Pillow
-rasterio
 
 # Visualization & explainability
 matplotlib
-seaborn
-captum
 
-# Progress & utilities
+# Utilities & web dashboard
 tqdm
 pyyaml
 streamlit
-
-# Notebooks & interactive dev
-jupyterlab
-ipywidgets
-
-# Optional: experiment tracking (lightweight)
-# mlflow
-
-# Linting / formatting (dev only)
-# black
-# flake8

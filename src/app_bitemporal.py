@@ -19,6 +19,7 @@ Usage:
 import os
 import io
 import sys
+import urllib.request
 from pathlib import Path
 from PIL import Image
 import numpy as np
@@ -82,12 +83,39 @@ PROJECT_MODELS = {
     "vit_b_16": {
         "label": "Siamese ViT-Base/16 (Best Model)",
         "checkpoint": Path("checkpoints") / "best_siamese_vit_b_16.pt",
+        "url_env": "VIT_CKPT_URL",
     },
     "resnet50": {
         "label": "Siamese ResNet-50 (Best Model)",
         "checkpoint": Path("checkpoints") / "best_siamese_resnet50.pt",
+        "url_env": "RESNET_CKPT_URL",
     },
 }
+
+
+def _ensure_checkpoint(model_name: str, checkpoint_path: str) -> tuple[str | None, str | None]:
+    """Returns a local checkpoint path, optionally downloading from env URL if missing."""
+    ckpt_file = Path(checkpoint_path) if checkpoint_path else None
+    if ckpt_file and ckpt_file.exists():
+        return str(ckpt_file), None
+
+    env_key = PROJECT_MODELS.get(model_name, {}).get("url_env")
+    remote_url = os.environ.get(env_key, "").strip() if env_key else ""
+    if ckpt_file and remote_url:
+        try:
+            ckpt_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = ckpt_file.with_suffix(".pt.part")
+            urllib.request.urlretrieve(remote_url, tmp_file)
+            os.replace(tmp_file, ckpt_file)
+            return str(ckpt_file), None
+        except Exception as err:
+            return None, f"Failed to download `{ckpt_file.name}` from `{env_key}`: {err}"
+
+    name_str = ckpt_file.name if ckpt_file else "checkpoint.pt"
+    return None, (
+        f"Trained checkpoint `{name_str}` not found in `checkpoints/`. "
+        f"Upload it to `checkpoints/` (or set the `{env_key}` environment variable) to run detection."
+    )
 
 
 # ------------------------------------------------------------------
@@ -102,18 +130,16 @@ def load_model(model_name: str, checkpoint_path: str):
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    if not checkpoint_path or not os.path.exists(checkpoint_path):
+    resolved_path, err_msg = _ensure_checkpoint(model_name, checkpoint_path)
+    if err_msg or not resolved_path:
         return None, device, {
             "success": False,
-            "message": (
-                f"Trained checkpoint `{Path(checkpoint_path).name}` not found in `checkpoints/`. "
-                "Download the project's best model checkpoint into `checkpoints/` to run detection."
-            ),
+            "message": err_msg or "Checkpoint unavailable.",
         }
 
     try:
         model = build_bitemporal_model(model_name, pretrained=False)
-        ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
+        ckpt = torch.load(resolved_path, map_location=device, weights_only=False)
         state_dict = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
         model.load_state_dict(state_dict, strict=True)
         model.to(device)
@@ -123,13 +149,13 @@ def load_model(model_name: str, checkpoint_path: str):
         iou_str = f" [Val IoU: {ckpt['val_iou']*100:.1f}%]" if isinstance(ckpt, dict) and "val_iou" in ckpt else ""
         return model, device, {
             "success": True,
-            "message": f"Loaded `{Path(checkpoint_path).name}`{epoch_str}{iou_str}.",
+            "message": f"Loaded `{Path(resolved_path).name}`{epoch_str}{iou_str}.",
         }
     except Exception as err:
         return None, device, {
             "success": False,
             "message": (
-                f"Failed to load `{Path(checkpoint_path).name}` for {model_name}.\n\n"
+                f"Failed to load `{Path(resolved_path).name}` for {model_name}.\n\n"
                 f"**Reason:** {type(err).__name__}: {str(err)[:180]}"
             ),
         }
@@ -415,9 +441,15 @@ tab_infer, tab_about = st.tabs(["🔍 Interactive Change Detection", "ℹ️ Ben
 with tab_infer:
     col_input, col_pred = st.columns([1, 1])
 
+    _has_local_dataset = (
+        (Path(dataset_path) / "images" / "test" / "A").is_dir()
+        or (Path(dataset_path) / "test" / "A").is_dir()
+        or ((Path(dataset_path) / "A").is_dir() and (Path(dataset_path) / "B").is_dir())
+    )
     input_mode = col_input.radio(
         "Choose Input Pair:",
-        ["Select Forest-Change benchmark pair", "Upload custom image pair (A & B)"]
+        ["Select Forest-Change benchmark pair", "Upload custom image pair (A & B)"],
+        index=0 if _has_local_dataset else 1,
     )
 
     pil_a, pil_b, gt_mask = None, None, None

@@ -1,3 +1,13 @@
+---
+title: Bi-Temporal Deforestation Dashboard
+emoji: 🌲
+colorFrom: green
+colorTo: emerald
+sdk: docker
+app_port: 7860
+short_description: Siamese ViT-B/16 & ResNet-50 forest-change segmentation dashboard
+---
+
 # Bi-Temporal Satellite Deforestation Detection
 
 A deep learning system for pixel-level forest-cover loss detection comparing paired pre-change ($T_1$) and post-change ($T_2$) satellite observations of the same geographical location.
