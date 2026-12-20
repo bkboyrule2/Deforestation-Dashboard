@@ -21,6 +21,7 @@ import io
 import gc
 import sys
 import shutil
+import zipfile
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -87,13 +88,13 @@ PROJECT_MODELS = {
         "label": "Siamese ViT-Base/16 (Best Model)",
         "checkpoint": Path("checkpoints") / "best_siamese_vit_b_16.pt",
         "url_env": "VIT_CKPT_URL",
-        "default_url": "https://github.com/bkboyrule2/Deforestation-Dashboard/releases/latest/download/best_siamese_vit_b_16.pt",
+        "default_url": "https://github.com/bkboyrule2/Deforestation-Dashboard/releases/latest/download/best_siamese_vit_b_16.zip",
     },
     "resnet50": {
         "label": "Siamese ResNet-50 (Best Model)",
         "checkpoint": Path("checkpoints") / "best_siamese_resnet50.pt",
         "url_env": "RESNET_CKPT_URL",
-        "default_url": "https://github.com/bkboyrule2/Deforestation-Dashboard/releases/latest/download/best_siamese_resnet50.pt",
+        "default_url": "https://github.com/bkboyrule2/Deforestation-Dashboard/releases/latest/download/best_siamese_resnet50.zip",
     },
 }
 
@@ -115,7 +116,7 @@ def _get_checkpoint_url(model_name: str) -> str:
 
 
 def _ensure_checkpoint(model_name: str, checkpoint_path: str) -> tuple[str | None, str | None]:
-    """Returns a local checkpoint path, streaming from GitHub Releases/URL if missing."""
+    """Returns a local checkpoint path, streaming & extracting (.zip or .pt) if missing."""
     ckpt_file = Path(checkpoint_path) if checkpoint_path else None
     tmp_cache = Path(tempfile.gettempdir()) / "forest_change_checkpoints" / (ckpt_file.name if ckpt_file else "model.pt")
 
@@ -125,7 +126,6 @@ def _ensure_checkpoint(model_name: str, checkpoint_path: str) -> tuple[str | Non
 
     remote_url = _get_checkpoint_url(model_name)
     if ckpt_file and remote_url:
-        # Pick writable destination (checkpoints/ if writable, else system temp)
         dest = ckpt_file
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -136,21 +136,35 @@ def _ensure_checkpoint(model_name: str, checkpoint_path: str) -> tuple[str | Non
             tmp_cache.parent.mkdir(parents=True, exist_ok=True)
             dest = tmp_cache
 
+        dl_file = dest.with_suffix(".download")
         part_file = dest.with_suffix(".pt.part")
         try:
             req = urllib.request.Request(remote_url, headers={"User-Agent": "ForestChangeDashboard/1.0"})
-            with urllib.request.urlopen(req, timeout=180) as resp, open(part_file, "wb") as out_f:
+            with urllib.request.urlopen(req, timeout=180) as resp, open(dl_file, "wb") as out_f:
                 shutil.copyfileobj(resp, out_f, length=1024 * 1024)
-            os.replace(part_file, dest)
+
+            if zipfile.is_zipfile(dl_file):
+                with zipfile.ZipFile(dl_file, "r") as zf:
+                    pt_members = [m for m in zf.namelist() if m.endswith(".pt") and not m.startswith("__MACOSX")]
+                    if not pt_members:
+                        raise RuntimeError("Downloaded .zip archive does not contain a .pt file.")
+                    target_member = next((m for m in pt_members if Path(m).name == ckpt_file.name), pt_members[0])
+                    with zf.open(target_member, "r") as src_f, open(part_file, "wb") as out_f:
+                        shutil.copyfileobj(src_f, out_f, length=1024 * 1024)
+                dl_file.unlink(missing_ok=True)
+                os.replace(part_file, dest)
+            else:
+                os.replace(dl_file, dest)
+
             return str(dest), None
         except Exception as err:
-            if part_file.exists():
-                part_file.unlink(missing_ok=True)
+            dl_file.unlink(missing_ok=True)
+            part_file.unlink(missing_ok=True)
             return None, (
                 f"Trained checkpoint `{ckpt_file.name}` not found locally and could not be downloaded "
                 f"from `{remote_url}`.\n\n**Reason:** {err}\n\n"
-                "Make sure you uploaded the weights-only `.pt` files to a **GitHub Release** on "
-                "`bkboyrule2/Deforestation-Dashboard` (or placed them in `checkpoints/`)."
+                "Make sure you uploaded the `.zip` checkpoint files to a **GitHub Release** on "
+                "`bkboyrule2/Deforestation-Dashboard` (or placed `.pt` files in `checkpoints/`)."
             )
 
     name_str = ckpt_file.name if ckpt_file else "checkpoint.pt"
