@@ -247,6 +247,89 @@ EXPORT_COLUMNS = [
 ]
 
 
+def _safe_rel_path(raw_name: str) -> Path | None:
+    """Sanitizes a relative path from a zip archive or browser directory upload."""
+    normalized = raw_name.replace("\\", "/")
+    parts = [p for p in normalized.split("/") if p not in ("", ".", "..") and ":" not in p]
+    if not parts or "__MACOSX" in parts:
+        return None
+    return Path(*parts)
+
+
+def _unwrap_dataset_root(base_dir: Path) -> Path:
+    """Unwraps single outer wrapper directories so A/, B/, or images/ sits at root."""
+    cur = base_dir
+    for _ in range(3):
+        if (cur / "A").is_dir() or (cur / "images").is_dir():
+            break
+        subdirs = [d for d in cur.iterdir() if d.is_dir() and d.name != "__MACOSX"]
+        files = [f for f in cur.iterdir() if f.is_file() and not f.name.startswith(".")]
+        if len(subdirs) == 1 and len(files) == 0:
+            cur = subdirs[0]
+        else:
+            break
+    return cur
+
+
+def prepare_uploaded_directory(uploaded_files) -> str | None:
+    """Persists browser directory-uploaded files to a session temp folder once per upload."""
+    if not uploaded_files:
+        return None
+
+    sig = tuple(sorted((f.name, f.size) for f in uploaded_files))
+    if st.session_state.get("uploaded_dir_sig") == sig and st.session_state.get("uploaded_dir_root"):
+        existing = Path(st.session_state["uploaded_dir_root"])
+        if existing.exists():
+            return str(existing)
+
+    base_dir = Path(tempfile.mkdtemp(prefix="fc_dir_"))
+    for uf in uploaded_files:
+        rel = _safe_rel_path(uf.name)
+        if rel is None or rel.suffix.lower() not in VALID_EXTENSIONS:
+            continue
+        dest = base_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(uf.getbuffer())
+
+    resolved = _unwrap_dataset_root(base_dir)
+    st.session_state["uploaded_dir_sig"] = sig
+    st.session_state["uploaded_dir_root"] = str(resolved)
+    return str(resolved)
+
+
+def prepare_uploaded_zip(uploaded_zip) -> tuple[str | None, str | None]:
+    """Extracts an uploaded dataset .zip archive to a session temp folder once per upload."""
+    if uploaded_zip is None:
+        return None, None
+
+    sig = (uploaded_zip.name, uploaded_zip.size)
+    if st.session_state.get("uploaded_zip_sig") == sig and st.session_state.get("uploaded_zip_root"):
+        existing = Path(st.session_state["uploaded_zip_root"])
+        if existing.exists():
+            return str(existing), None
+
+    base_dir = Path(tempfile.mkdtemp(prefix="fc_zip_"))
+    try:
+        with zipfile.ZipFile(io.BytesIO(uploaded_zip.getvalue()), "r") as zf:
+            for member in zf.infolist():
+                if member.is_dir():
+                    continue
+                rel = _safe_rel_path(member.filename)
+                if rel is None or rel.suffix.lower() not in VALID_EXTENSIONS:
+                    continue
+                dest = base_dir / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member, "r") as src_f, open(dest, "wb") as out_f:
+                    shutil.copyfileobj(src_f, out_f, length=1024 * 1024)
+    except Exception as err:
+        return None, f"Could not extract `{uploaded_zip.name}`: {err}"
+
+    resolved = _unwrap_dataset_root(base_dir)
+    st.session_state["uploaded_zip_sig"] = sig
+    st.session_state["uploaded_zip_root"] = str(resolved)
+    return str(resolved), None
+
+
 def _collect_ab_pairs(dir_a: Path, dir_b: Path, prefix: str = "") -> list[tuple[str, Path, Path]]:
     """Matches before/after image files inside A/ and B/ directories."""
     if not dir_a.is_dir() or not dir_b.is_dir():
@@ -480,8 +563,53 @@ _candidate_dirs = [
     _repo_root.parent / "Forest-Change-dataset",
     Path("Forest-Change-dataset"),
 ]
-default_data_dir = str(next((p for p in _candidate_dirs if p.exists()), _candidate_dirs[0]))
-dataset_path = st.sidebar.text_input("Dataset Directory Path", value=default_data_dir)
+_existing_local_dir = next((p for p in _candidate_dirs if p.exists()), None)
+default_data_dir = str(_existing_local_dir or _candidate_dirs[0])
+
+_source_options = ["Upload dataset folder", "Upload dataset (.zip)", "Local directory path"]
+_default_source_idx = 2 if _existing_local_dir is not None else 0
+dataset_source = st.sidebar.radio(
+    "Dataset Source (for browsing & batch export)",
+    _source_options,
+    index=_default_source_idx,
+)
+
+active_dataset_path = ""
+dataset_upload_error = None
+
+if dataset_source == "Upload dataset folder":
+    st.sidebar.caption("Select a folder containing `A/` and `B/` subfolders (or `train`/`val`/`test` splits).")
+    dir_files = st.sidebar.file_uploader(
+        "Select Dataset Folder",
+        type=["png", "jpg", "jpeg", "tif", "tiff"],
+        accept_multiple_files="directory",
+        key="dataset_dir_uploader",
+    )
+    if dir_files:
+        active_dataset_path = prepare_uploaded_directory(dir_files) or ""
+elif dataset_source == "Upload dataset (.zip)":
+    st.sidebar.caption("Upload a `.zip` archive containing `A/` and `B/` subfolders (recommended for Safari/mobile or large datasets).")
+    zip_file = st.sidebar.file_uploader(
+        "Upload Dataset Archive (.zip)",
+        type=["zip"],
+        key="dataset_zip_uploader",
+    )
+    if zip_file is not None:
+        active_dataset_path, dataset_upload_error = prepare_uploaded_zip(zip_file)
+        active_dataset_path = active_dataset_path or ""
+else:
+    active_dataset_path = st.sidebar.text_input("Dataset Directory Path", value=default_data_dir)
+
+discovered_scopes, discovery_err = ({}, None)
+if dataset_upload_error:
+    st.sidebar.error(dataset_upload_error)
+elif active_dataset_path:
+    discovered_scopes, discovery_err = discover_dataset_pairs(active_dataset_path)
+    if discovered_scopes:
+        first_count = len(next(iter(discovered_scopes.values())))
+        st.sidebar.success(f"✓ Dataset ready: {first_count} pair(s) detected.")
+    elif dataset_source != "Local directory path":
+        st.sidebar.warning(discovery_err)
 
 # ------------------------------------------------------------------
 # Main View
@@ -497,47 +625,53 @@ tab_infer, tab_about = st.tabs(["🔍 Interactive Change Detection", "ℹ️ Ben
 with tab_infer:
     col_input, col_pred = st.columns([1, 1])
 
-    _has_local_dataset = (
-        (Path(dataset_path) / "images" / "test" / "A").is_dir()
-        or (Path(dataset_path) / "test" / "A").is_dir()
-        or ((Path(dataset_path) / "A").is_dir() and (Path(dataset_path) / "B").is_dir())
-    )
+    _has_active_dataset = len(discovered_scopes) > 0
     input_mode = col_input.radio(
-        "Choose Input Pair:",
-        ["Select Forest-Change benchmark pair", "Upload custom image pair (A & B)"],
-        index=0 if _has_local_dataset else 1,
+        "Choose Input Mode:",
+        ["Inspect pair from dataset", "Upload single image pair (A & B)"],
+        index=0 if _has_active_dataset else 1,
     )
 
     pil_a, pil_b, gt_mask = None, None, None
     sample_name = ""
 
-    if input_mode == "Select Forest-Change benchmark pair":
-        test_dir = Path(dataset_path) / "images" / "test"
-        if not test_dir.exists():
-            test_dir = Path(dataset_path) / "test"
-        if not test_dir.exists() and (Path(dataset_path) / "A").is_dir() and (Path(dataset_path) / "B").is_dir():
-            test_dir = Path(dataset_path)
+    if input_mode == "Inspect pair from dataset":
+        if _has_active_dataset:
+            scope_keys = list(discovered_scopes.keys())
+            # Prefer test split by default for quick inspection when multiple splits exist
+            default_inspect_idx = next((i for i, k in enumerate(scope_keys) if k.startswith("test split")), 0)
+            if len(scope_keys) > 1:
+                inspect_scope = col_input.selectbox("Dataset Split / Group", scope_keys, index=default_inspect_idx)
+            else:
+                inspect_scope = scope_keys[0]
 
-        if test_dir.exists() and (test_dir / "A").is_dir():
-            files_a = sorted(
-                f for f in (test_dir / "A").iterdir()
-                if f.is_file() and f.suffix.lower() in VALID_EXTENSIONS
-            )
-            sample_names = [f.name for f in files_a]
-            selected_name = col_input.selectbox("Test Benchmark Sample", sample_names)
-            if selected_name:
-                sample_name = selected_name
-                path_a = test_dir / "A" / selected_name
-                path_b = test_dir / "B" / selected_name
-                path_l = test_dir / "label" / selected_name
+            inspect_pairs = discovered_scopes[inspect_scope]
+            pair_map = {f"{pid} ({pa.name})": (pa, pb) for pid, pa, pb in inspect_pairs}
+            selected_label = col_input.selectbox("Select Image Pair", list(pair_map.keys()))
+            if selected_label:
+                path_a, path_b = pair_map[selected_label]
+                sample_name = path_a.name
+                label_dir = path_a.parent.parent / "label"
+                path_l = None
+                if label_dir.is_dir():
+                    cand_l = label_dir / path_a.name
+                    if not cand_l.is_file():
+                        cand_l = next(
+                            (f for f in label_dir.iterdir() if f.is_file() and f.suffix.lower() in VALID_EXTENSIONS and f.stem == path_a.stem),
+                            None,
+                        )
+                    path_l = cand_l
 
                 pil_a = Image.open(path_a)
                 pil_b = Image.open(path_b)
-                if path_l.exists():
+                if path_l is not None and path_l.is_file():
                     gt_img = Image.open(path_l).convert("L").resize((224, 224), Image.NEAREST)
                     gt_mask = (np.array(gt_img) >= 128).astype(np.float32)
         else:
-            col_input.warning(f"Could not find test directory in {dataset_path}")
+            if dataset_source == "Local directory path" and discovery_err:
+                col_input.info(f"{discovery_err} Or switch **Dataset Source** in the sidebar to upload a folder / `.zip`.")
+            else:
+                col_input.info("Select a dataset folder or upload a `.zip` archive in the **System Controls** sidebar to browse pairs here.")
 
     else:
         file_a = col_input.file_uploader("Upload Image A (Pre-change / T1)", type=["png", "jpg", "jpeg", "tif"])
@@ -623,20 +757,22 @@ with tab_infer:
 
     st.markdown("---")
     st.subheader("📥 Export Full Dataset Results (.xlsx)")
-    scopes, discovery_err = discover_dataset_pairs(dataset_path)
 
-    if discovery_err:
-        st.warning(discovery_err)
+    if not discovered_scopes:
+        st.info(
+            "Upload a dataset folder or `.zip` archive in the **System Controls** sidebar "
+            "(or specify a valid local directory path) to batch-analyse all image pairs and download `.xlsx` results."
+        )
     elif model is None or not status_info["success"]:
         st.error(status_info["message"])
     else:
-        scope_options = list(scopes.keys())
+        scope_options = list(discovered_scopes.keys())
         selected_scope = st.selectbox(
-            "Dataset Pairs to Export (from Dataset Directory Path)",
+            "Dataset Pairs to Export",
             scope_options,
             index=0,
         )
-        pairs_to_export = scopes[selected_scope]
+        pairs_to_export = discovered_scopes[selected_scope]
 
         if st.button(
             f"⚙️ Analyse All {len(pairs_to_export)} Pair(s) & Generate .xlsx",
@@ -663,7 +799,7 @@ with tab_infer:
             st.session_state["dataset_export_data"] = {
                 "rows": rows,
                 "excel_bytes": excel_bytes,
-                "dataset_path": dataset_path,
+                "dataset_path": active_dataset_path,
                 "scope": selected_scope,
                 "model_choice": model_choice,
                 "threshold": round(float(prob_threshold), 4),
@@ -672,7 +808,7 @@ with tab_infer:
         export_state = st.session_state.get("dataset_export_data")
         if export_state:
             settings_changed = (
-                export_state["dataset_path"] != dataset_path
+                export_state["dataset_path"] != active_dataset_path
                 or export_state["scope"] != selected_scope
                 or export_state["model_choice"] != model_choice
                 or export_state["threshold"] != round(float(prob_threshold), 4)
